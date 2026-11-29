@@ -129,7 +129,7 @@ def require_finance_manager(
     return user
 
 
-def require_admin_payout_override(
+def require_launch_payout_override(
     request: Request,
     db: Session,
 ) -> User:
@@ -143,11 +143,18 @@ def require_admin_payout_override(
     if (
         user is None
         or not user.is_active
-        or user.role != Role.ADMIN
+        or user.role not in {
+            Role.ADMIN,
+            Role.MANAGER,
+            Role.OPERATIONS,
+        }
     ):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Admin access required.",
+            detail=(
+                "Admin, manager, or operations "
+                "access required."
+            ),
         )
 
     return user
@@ -2263,7 +2270,7 @@ def admin_override_payout(
     request: Request,
     db: Session = Depends(get_db),
 ):
-    actor = require_admin_payout_override(
+    actor = require_launch_payout_override(
         request,
         db,
     )
@@ -2295,7 +2302,7 @@ def admin_override_payout(
     now = datetime.utcnow()
 
     payout.provider_transaction_id = (
-        f"admin-override:{payout.id}:"
+        f"launch-override:{payout.id}:"
         f"{int(now.timestamp())}"
     )
 
@@ -2317,7 +2324,7 @@ def admin_override_payout(
     return {
         "id": payout.id,
         "status": payout.status.value,
-        "admin_override": True,
+        "launch_override": True,
         "transaction_reference":
             payout.provider_transaction_id,
         "completed_at":
