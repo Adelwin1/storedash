@@ -2322,7 +2322,24 @@ export default function DispatchPage() {
 
                     <div>
                       <div className="label">
-                        Route time
+                        Driving time
+                      </div>
+
+                      <strong>
+                        {
+                          preview.plan
+                            .total_driving_minutes
+                            .toFixed(
+                              0
+                            )
+                        } min
+                      </strong>
+                    </div>
+
+
+                    <div>
+                      <div className="label">
+                        Total route time
                       </div>
 
                       <strong>
