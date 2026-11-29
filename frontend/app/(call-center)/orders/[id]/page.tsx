@@ -1467,10 +1467,16 @@ export default function OrderWorkspacePage() {
     }
 
     if (
-      currentUser?.role !== "admin"
+      ![
+        "admin",
+        "manager",
+        "operations",
+      ].includes(
+        currentUser?.role ?? ""
+      )
     ) {
       setError(
-        "Admin access required."
+        "Admin, manager, or operations access required."
       );
 
       return;
@@ -1507,7 +1513,7 @@ export default function OrderWorkspacePage() {
                   null,
 
                 notes:
-                  "Admin override from StoreDash order workspace.",
+                  "Launch payment override from StoreDash order workspace.",
               }),
           }
         );
@@ -1517,7 +1523,7 @@ export default function OrderWorkspacePage() {
       );
 
       setMessage(
-        "Admin override recorded. Order moved to payment confirmed."
+        "Payment override recorded. Order moved to payment confirmed."
       );
 
     } catch (error) {
@@ -2926,8 +2932,13 @@ export default function OrderWorkspacePage() {
             </div>
 
             {
-              currentUser?.role ===
-              "admin"
+              [
+                "admin",
+                "manager",
+                "operations",
+              ].includes(
+                currentUser?.role ?? ""
+              )
               && (
                 <div
                   style={{
@@ -2954,7 +2965,7 @@ export default function OrderWorkspacePage() {
                       adminOverridePayment
                     }
                   >
-                    Admin Override: Confirm Payment
+                    Override: Confirm Payment
                   </button>
                 </div>
               )
