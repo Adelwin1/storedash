@@ -38,6 +38,11 @@ class Settings(BaseSettings):
     # Change to true when StoreDash goes live.
     enforce_operating_hours: bool = False
 
+    # Launch model: customers procure their own goods.
+    # Keep supplier payout infrastructure available for later
+    # procurement, but do not create supplier payouts by default.
+    supplier_payouts_enabled: bool = False
+
     # Hubtel payments / payouts
     hubtel_enabled: bool = False
     hubtel_api_id: str = ""

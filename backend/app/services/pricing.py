@@ -2,8 +2,14 @@ import json
 import math
 import ssl
 import urllib.request
+from itertools import permutations
 
 import certifi
+
+from app.services.road_matrix import (
+    RoadPoint,
+    get_road_matrix,
+)
 
 
 OSRM_BASE = "https://router.project-osrm.org"
@@ -168,145 +174,285 @@ def calculate_route(
             float,
             float,
         ],
+
+    supplier_service_minutes:
+        list[float]
+        | tuple[float, ...]
+        | None = None,
+
+    delivery_service_minutes:
+        float = 0.0,
 ) -> dict:
+    """
+    Calculate the same physical route facts used by dispatch.
+
+    The customer quote and the later batch preview must not use
+    different road-time models.  This uses StoreDash's shared
+    OSRM road matrix, starts the route at the first supplier
+    pickup (no driver deadhead), and includes the same pickup /
+    delivery service time that the batch planner includes.
+    """
 
     if not supplier_coordinates:
         raise ValueError(
             "At least one supplier location is required."
         )
 
+    service_minutes = (
+        list(
+            supplier_service_minutes
+        )
+        if supplier_service_minutes
+        is not None
+        else [
+            0.0
+            for _ in supplier_coordinates
+        ]
+    )
+
+    if (
+        len(service_minutes)
+        != len(supplier_coordinates)
+    ):
+        raise ValueError(
+            "Supplier service-time count must match "
+            "supplier coordinate count."
+        )
 
     points = [
-        f"{longitude},{latitude}"
-        for latitude, longitude
-        in supplier_coordinates
+        RoadPoint(
+            key=f"supplier:{index}",
+            latitude=float(latitude),
+            longitude=float(longitude),
+        )
+        for index, (
+            latitude,
+            longitude,
+        )
+        in enumerate(
+            supplier_coordinates
+        )
     ]
 
-
-    customer_lat, customer_lon = (
+    customer_latitude, customer_longitude = (
         customer_coordinate
     )
 
-
     points.append(
-        f"{customer_lon},{customer_lat}"
+        RoadPoint(
+            key="customer",
+            latitude=float(
+                customer_latitude
+            ),
+            longitude=float(
+                customer_longitude
+            ),
+        )
     )
 
-
-    coordinates = ";".join(
+    road_matrix = get_road_matrix(
         points
     )
 
-
-    if len(
-        supplier_coordinates
-    ) == 1:
-
-        url = (
-            f"{OSRM_BASE}"
-            f"/route/v1/driving/"
-            f"{coordinates}"
-            "?overview=false"
-        )
-
-    else:
-
-        url = (
-            f"{OSRM_BASE}"
-            f"/trip/v1/driving/"
-            f"{coordinates}"
-            "?roundtrip=false"
-            "&source=any"
-            "&destination=last"
-            "&overview=false"
-        )
-
-
-    request = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent":
-                "StoreDash-MVP/1.0 "
-                "(internal logistics application)",
-        },
-    )
-
-
-    ssl_context = (
-        ssl.create_default_context(
-            cafile=
-                certifi.where()
+    customer_index = (
+        len(
+            supplier_coordinates
         )
     )
 
+    best = None
 
-    with urllib.request.urlopen(
-        request,
-        timeout=15,
-        context=ssl_context,
-    ) as response:
+    for pickup_order in permutations(
+        range(
+            len(
+                supplier_coordinates
+            )
+        )
+    ):
+        route_distance_m = 0.0
+        driving_seconds = 0.0
 
-        data = json.loads(
-            response
-            .read()
-            .decode(
-                "utf-8"
+        previous_index = (
+            pickup_order[0]
+        )
+
+        valid = True
+
+        # StoreDash routing begins at the first pickup, so the
+        # driver's travel to that first supplier is intentionally
+        # outside the customer delivery quote.
+        for supplier_index in pickup_order[1:]:
+            distance = (
+                road_matrix
+                .distance_meters[
+                    previous_index
+                ][
+                    supplier_index
+                ]
+            )
+
+            duration = (
+                road_matrix
+                .duration_seconds[
+                    previous_index
+                ][
+                    supplier_index
+                ]
+            )
+
+            if (
+                not math.isfinite(
+                    distance
+                )
+                or
+                not math.isfinite(
+                    duration
+                )
+            ):
+                valid = False
+                break
+
+            route_distance_m += (
+                distance
+            )
+
+            driving_seconds += (
+                duration
+            )
+
+            previous_index = (
+                supplier_index
+            )
+
+        if not valid:
+            continue
+
+        final_distance = (
+            road_matrix
+            .distance_meters[
+                previous_index
+            ][
+                customer_index
+            ]
+        )
+
+        final_duration = (
+            road_matrix
+            .duration_seconds[
+                previous_index
+            ][
+                customer_index
+            ]
+        )
+
+        if (
+            not math.isfinite(
+                final_distance
+            )
+            or
+            not math.isfinite(
+                final_duration
+            )
+        ):
+            continue
+
+        route_distance_m += (
+            final_distance
+        )
+
+        driving_seconds += (
+            final_duration
+        )
+
+        pickup_minutes = sum(
+            max(
+                float(
+                    service_minutes[
+                        supplier_index
+                    ]
+                ),
+                0.0,
+            )
+            for supplier_index
+            in pickup_order
+        )
+
+        service_total_minutes = (
+            pickup_minutes
+            +
+            max(
+                float(
+                    delivery_service_minutes
+                ),
+                0.0,
             )
         )
 
-
-    if data.get(
-        "code"
-    ) != "Ok":
-
-        raise ValueError(
-            "Routing failed: "
-            f"{data.get('code', 'unknown')}"
+        total_route_minutes = (
+            driving_seconds
+            / 60.0
+            +
+            service_total_minutes
         )
 
-
-    routes = (
-        data.get(
-            "routes"
+        candidate = (
+            total_route_minutes,
+            route_distance_m,
+            driving_seconds,
+            service_total_minutes,
         )
-        or
-        data.get(
-            "trips"
-        )
-    )
 
+        if (
+            best is None
+            or candidate[:2]
+            < best[:2]
+        ):
+            best = candidate
 
-    if not routes:
+    if best is None:
         raise ValueError(
             "Routing service returned no usable route."
         )
 
-
-    route = routes[0]
-
+    (
+        total_route_minutes,
+        route_distance_m,
+        driving_seconds,
+        service_total_minutes,
+    ) = best
 
     return {
         "distance_km":
             round(
-                float(
-                    route[
-                        "distance"
-                    ]
-                )
-                / 1000,
+                route_distance_m
+                / 1000.0,
                 2,
             ),
 
         "duration_minutes":
             round(
-                float(
-                    route[
-                        "duration"
-                    ]
-                )
-                / 60,
+                total_route_minutes,
                 1,
             ),
+
+        "driving_minutes":
+            round(
+                driving_seconds
+                / 60.0,
+                1,
+            ),
+
+        "service_minutes":
+            round(
+                service_total_minutes,
+                1,
+            ),
+
+        "road_provider":
+            road_matrix.provider,
+
+        "traffic_aware":
+            road_matrix.traffic_aware,
     }
 
 

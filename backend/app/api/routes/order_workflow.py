@@ -32,6 +32,11 @@ from app.services.pricing import (
     calculate_route,
 )
 
+from app.services.batch_db_adapter import (
+    delivery_service_minutes,
+    pickup_service_minutes,
+)
+
 from app.models import (
     Business,
     AuditEvent,
@@ -751,6 +756,19 @@ def generate_quote(
                     business.longitude
                 ),
             ),
+
+            supplier_service_minutes=[
+                pickup_service_minutes(
+                    db,
+                    supplier.id,
+                )
+                for supplier in suppliers
+            ],
+
+            delivery_service_minutes=
+                delivery_service_minutes(
+                    db
+                ),
         )
 
     except Exception as exc:
@@ -1320,16 +1338,25 @@ def admin_override_payment(
     request: Request,
     db: Session = Depends(get_db),
 ):
-    # Temporary testing/launch escape hatch.
-    # Only a real authenticated StoreDash admin can use it.
+    # Temporary launch escape hatch.
+    # Admin, manager, and operations may confirm a customer
+    # payment manually while StoreDash is running a trusted
+    # small-team workflow without depending on the SMS relay.
     if getattr(
         request.state,
         "user_role",
         None,
-    ) != "admin":
+    ) not in {
+        "admin",
+        "manager",
+        "operations",
+    }:
         raise HTTPException(
             status_code=403,
-            detail="Admin access required.",
+            detail=(
+                "Admin, manager, or operations "
+                "access required."
+            ),
         )
 
     actor_id = getattr(
@@ -1818,16 +1845,22 @@ def mark_ready_for_dispatch(
                 ),
             )
 
-    try:
-        prepare_supplier_payouts_for_order(
-            db,
-            order.id,
-        )
-    except SupplierPayoutSetupError as exc:
-        raise HTTPException(
-            status_code=409,
-            detail=str(exc),
-        ) from exc
+    # Customer-procured pickup is the launch operating model:
+    # the customer buys their own goods and StoreDash handles
+    # delivery only. Keep supplier payout infrastructure intact
+    # for future procurement, but do not create supplier payouts
+    # unless explicitly enabled.
+    if settings.supplier_payouts_enabled:
+        try:
+            prepare_supplier_payouts_for_order(
+                db,
+                order.id,
+            )
+        except SupplierPayoutSetupError as exc:
+            raise HTTPException(
+                status_code=409,
+                detail=str(exc),
+            ) from exc
 
     now = ghana_now()
 

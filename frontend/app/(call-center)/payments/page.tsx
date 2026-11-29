@@ -514,16 +514,24 @@ export default function PaymentsPage() {
   }
 
 
-  async function adminOverridePayout(
+  async function launchOverridePayout(
     payout: OutgoingPayout
   ) {
-    if (data?.role !== "admin") {
+    if (
+      ![
+        "admin",
+        "manager",
+        "operations",
+      ].includes(
+        data?.role ?? ""
+      )
+    ) {
       return;
     }
 
     if (
       !window.confirm(
-        `ADMIN TEST OVERRIDE: mark GH₵${Number(
+        `LAUNCH OVERRIDE: mark GH₵${Number(
           payout.amount
         ).toFixed(2)} for ${
           payout.recipient_name
@@ -1116,7 +1124,13 @@ export default function PaymentsPage() {
                                         Waiting for SMS confirmation
                                       </span>
 
-                                      {data?.role === "admin" && (
+                                      {[
+                                        "admin",
+                                        "manager",
+                                        "operations",
+                                      ].includes(
+                                        data?.role ?? ""
+                                      ) && (
                                         <button
                                           type="button"
                                           className="btn"
@@ -1125,12 +1139,12 @@ export default function PaymentsPage() {
                                             === payout.id
                                           }
                                           onClick={() =>
-                                            void adminOverridePayout(
+                                            void launchOverridePayout(
                                               payout
                                             )
                                           }
                                         >
-                                          Admin override
+                                          Override: mark paid
                                         </button>
                                       )}
                                     </div>
