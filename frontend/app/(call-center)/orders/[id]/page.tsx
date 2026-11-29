@@ -1488,7 +1488,7 @@ export default function OrderWorkspacePage() {
           order.final_total
         ).toFixed(
           2
-        )} as paid using the temporary admin override?`
+        )} as paid using the launch override?`
       )
     ) {
       return;
@@ -1530,7 +1530,7 @@ export default function OrderWorkspacePage() {
       setError(
         error instanceof Error
           ? error.message
-          : "Could not apply admin payment override."
+          : "Could not apply payment override."
       );
     }
   }
@@ -2955,8 +2955,8 @@ export default function OrderWorkspacePage() {
                     }}
                   >
                     Payment phone is not connected yet.
-                    Use this temporary override only
-                    for StoreDash testing.
+                    Use this override when the team has manually
+                    verified that StoreDash received the payment.
                   </p>
 
                   <button
