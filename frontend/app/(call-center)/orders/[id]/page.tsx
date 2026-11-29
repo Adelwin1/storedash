@@ -2992,8 +2992,8 @@ export default function OrderWorkspacePage() {
 
             <p className="label">
               The customer has paid.
-              StoreDash can now authorize
-              supplier preparation.
+              StoreDash can now prepare
+              the pickup for dispatch.
             </p>
 
             <button
