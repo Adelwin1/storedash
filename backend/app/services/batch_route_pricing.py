@@ -300,79 +300,105 @@ def price_batch_plan(
     )
 
 
-    evaluation = (
-        evaluate_batch_plan(
-            plan=
-                plan,
-
-            vehicle=
-                vehicle,
-
-            handling_score=
-                handling_score,
-
-            fragility_score=
-                fragility_score,
+    # Dispatch must preserve the driver economics already calculated
+    # when the customer quote was created. Re-pricing the same order
+    # here with a second route-economics model can consume the full
+    # delivery fee and erase StoreDash's quoted contribution.
+    quoted_driver_target = sum(
+        float(
+            getattr(
+                order,
+                "driver_target",
+                0,
+            )
+            or
+            0
         )
+        for order in orders
     )
 
-
-    if is_dataclass(
-        evaluation
-    ):
-        data = asdict(
-            evaluation
-        )
-    else:
-        data = vars(
-            evaluation
-        )
-
-
-    payout = _find_value(
-        data,
-        "driver_final_payout",
+    revenue = max(
+        float(
+            plan.customer_delivery_revenue
+        ),
+        0.0,
     )
 
-    contribution = _find_value(
-        data,
-        "storedash_route_contribution",
+    # The order pricing model already enforces this 75/25 hard ceiling.
+    quoted_cap = (
+        revenue
+        * 0.75
     )
 
-    margin_rate = _find_value(
-        data,
-        "storedash_route_margin_rate",
-    )
-
-    engine_version = _find_value(
-        data,
-        "engine_version",
-    )
-
-
-    if payout is None:
-        raise ValueError(
-            "Route economics did not produce "
-            "a driver payout."
-        )
-
-
-    payout = float(
-        payout
-    )
-
-    revenue = float(
-        plan.customer_delivery_revenue
-    )
-
-    # StoreDash hard rule:
-    # driver compensation can come only from delivery revenue.
-    # Service fees and other StoreDash fees are never available
-    # for driver payout.
     payout = min(
-        max(payout, 0.0),
-        max(revenue, 0.0),
+        max(
+            quoted_driver_target,
+            0.0,
+        ),
+        quoted_cap,
     )
+
+    economics_version = (
+        "quoted-order-driver-target-v1"
+    )
+
+    # Backward-compatible fallback for orders created before
+    # quote-level driver targets existed.
+    if (
+        payout <= 0
+        and revenue > 0
+    ):
+        evaluation = (
+            evaluate_batch_plan(
+                plan=
+                    plan,
+
+                vehicle=
+                    vehicle,
+
+                handling_score=
+                    handling_score,
+
+                fragility_score=
+                    fragility_score,
+            )
+        )
+
+        if is_dataclass(
+            evaluation
+        ):
+            data = asdict(
+                evaluation
+            )
+        else:
+            data = vars(
+                evaluation
+            )
+
+        fallback_payout = _find_value(
+            data,
+            "driver_final_payout",
+        )
+
+        payout = min(
+            max(
+                float(
+                    fallback_payout
+                    or 0
+                ),
+                0.0,
+            ),
+            quoted_cap,
+        )
+
+        economics_version = str(
+            _find_value(
+                data,
+                "engine_version",
+            )
+            or
+            "storedash-route-economics-fallback"
+        )
 
     contribution = (
         revenue
@@ -392,11 +418,7 @@ def price_batch_plan(
             PRICING_POLICY_VERSION,
 
         economics_version=
-            str(
-                engine_version
-                or
-                "storedash-route-economics"
-            ),
+            economics_version,
 
         predicted_driver_payout=
             round(
