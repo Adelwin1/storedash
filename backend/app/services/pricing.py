@@ -14,7 +14,7 @@ from app.services.road_matrix import (
 
 OSRM_BASE = "https://router.project-osrm.org"
 
-PRICING_VERSION = "ghana-market-optimizer-v7-capacity-split-safe"
+PRICING_VERSION = "ghana-market-optimizer-v8-kumasi-freight-calibrated"
 
 
 # ============================================================
@@ -431,7 +431,8 @@ def calculate_route(
 
         "duration_minutes":
             round(
-                total_route_minutes,
+                driving_seconds
+                / 60.0,
                 1,
             ),
 
@@ -439,6 +440,12 @@ def calculate_route(
             round(
                 driving_seconds
                 / 60.0,
+                1,
+            ),
+
+        "total_route_minutes":
+            round(
+                total_route_minutes,
                 1,
             ),
 
@@ -601,307 +608,254 @@ def estimate_driver_market_cost(
     total_fragility_score: float | None = None,
 ) -> float:
     """
-    Estimate the underlying transport-work cost.
+    Estimate real transport work for a Ghana/Kumasi commercial run.
 
-    V5 principle:
-    ----------------
-    Small and normal orders mostly pay for the route.
+    V8 launch calibration
+    ---------------------
+    StoreDash prices the physical job, not a manually selected vehicle.
 
-    As physical cargo becomes large, StoreDash estimates
-    how many STANDARD COMMERCIAL TRANSPORT-WORK UNITS
-    the order represents.
+    The model uses:
+    - calibrated road distance
+    - calibrated urban driving time
+    - number of pickup stops
+    - cargo weight
+    - cargo volume
+    - StoreDash load units
+    - handling complexity
+    - fragility
 
-    This is NOT vehicle pricing.
+    Weight, volume, and load units overlap, so the largest physical
+    constraint dominates and the secondary constraints contribute only
+    partially. This avoids double-charging the same cargo while still
+    making a 500 kg shop-restock run materially more expensive than a
+    parcel on the same road.
 
-    We do not ask the operator whether a motorcycle,
-    tricycle, van or truck will be used.
-
-    Instead, physical burden itself increases the amount
-    of transport work implied by the order.
-
-    This prevents multi-tonne orders from being priced
-    almost the same as ~100 kg orders.
+    The capacity-pressure term is continuous. Public Ghana cargo
+    platforms currently describe roughly 150 kg motor-cargo,
+    500 kg aboboyaa, 1 tonne minibus, and 2 tonne Kia-truck classes.
+    StoreDash does not expose those classes to the operator; the ratios
+    simply help the model recognize when a load implies more expensive
+    transport equipment.
     """
 
     distance = max(
-        float(distance_km),
+        float(
+            distance_km
+        ),
         0.0,
     )
 
     duration = max(
-        float(duration_minutes),
+        float(
+            duration_minutes
+        ),
         0.0,
     )
 
     load = max(
-        float(total_load_units),
+        float(
+            total_load_units
+        ),
         0.0,
     )
 
-
-    # ========================================================
-    # PHYSICAL VALUES
-    # ========================================================
-
     weight = max(
         (
-            float(total_weight_kg)
+            float(
+                total_weight_kg
+            )
             if total_weight_kg
             is not None
-            else load * 2.0
+            else (
+                load
+                * 2.0
+            )
         ),
         0.0,
     )
 
     volume = max(
         (
-            float(total_volume_l)
+            float(
+                total_volume_l
+            )
             if total_volume_l
             is not None
-            else load * 4.0
-        ),
-        0.0,
-    )
-
-    handling = max(
-        (
-            float(total_handling_score)
-            if total_handling_score
-            is not None
-            else load ** 0.60
-        ),
-        0.0,
-    )
-
-    fragility = max(
-        (
-            float(total_fragility_score)
-            if total_fragility_score
-            is not None
             else (
-                0.15
-                * (
-                    load ** 0.50
-                )
+                load
+                * 4.0
             )
         ),
         0.0,
     )
 
+    handling = max(
+        float(
+            total_handling_score
+            or 0.0
+        ),
+        0.0,
+    )
 
-    # ========================================================
-    # BASE ROUTE WORK
-    #
-    # This approximates one ordinary commercial movement.
-    # ========================================================
+    fragility = max(
+        float(
+            total_fragility_score
+            or 0.0
+        ),
+        0.0,
+    )
 
     extra_stops = max(
-        int(supplier_count)
+        int(
+            supplier_count
+        )
         - 1,
         0,
     )
 
+    # --------------------------------------------------------
+    # IMPLIED TRANSPORT CAPACITY PRESSURE
+    #
+    # No hard vehicle bracket is selected. The largest ratio
+    # smoothly represents the transport equipment pressure.
+    # --------------------------------------------------------
 
-    single_movement_route = (
-        4.00
+    capacity_pressure = max(
+        (
+            weight
+            / 500.0
+        ),
+        (
+            volume
+            / 1400.0
+        ),
+        (
+            load
+            / 120.0
+        ),
+        0.0,
+    )
 
+    # A heavier/bulkier run costs more per road kilometre because
+    # it generally requires larger, less efficient transport.
+    distance_rate = (
+        1.25
         + (
-            2.20
+            0.25
+            * min(
+                capacity_pressure,
+                3.0,
+            )
+        )
+    )
+
+    route_component = (
+        6.00
+        + (
+            distance_rate
             * distance
         )
-
         + (
-            0.04
+            0.12
             * duration
         )
-
         + (
-            1.50
+            2.25
             * math.log1p(
                 extra_stops
             )
         )
     )
 
-
-    # ========================================================
-    # CAPACITY PRESSURE
+    # --------------------------------------------------------
+    # PHYSICAL CARGO WORK
     #
-    # Reference capacities are calibration scales,
-    # NOT vehicle limits and NOT price brackets.
-    #
-    # Roughly:
-    #
-    # 350 kg
-    # 900 litres
-    # 70 handling points
-    # 100 dynamic load points
-    #
-    # represent one substantial commercial movement.
-    #
-    # The values are combined continuously.
-    # ========================================================
+    # Square-root growth reflects bulk efficiency: doubling cargo
+    # should increase cost strongly, but not necessarily double it.
+    # --------------------------------------------------------
 
-    weight_work = (
-        weight
-        / 350.0
-    )
-
-    volume_work = (
-        volume
-        / 900.0
-    )
-
-    handling_work = (
-        handling
-        / 70.0
-    )
-
-    load_work = (
-        load
-        / 100.0
-    )
-
-
-    # Generalized mean heavily respects whichever
-    # physical dimension is the real constraint.
-    #
-    # Example:
-    # heavy but compact rice should still be recognized.
-    # bulky but light tissue should also be recognized.
-
-    power = 4.0
-
-    physical_work = (
-        (
-            0.50
-            * (
-                weight_work
-                ** power
-            )
+    weight_component = (
+        8.50
+        * math.sqrt(
+            weight
+            / 100.0
         )
+    )
 
+    volume_component = (
+        3.50
+        * math.sqrt(
+            volume
+            / 250.0
+        )
+    )
+
+    load_component = (
+        3.00
+        * math.sqrt(
+            load
+            / 50.0
+        )
+    )
+
+    physical_components = (
+        weight_component,
+        volume_component,
+        load_component,
+    )
+
+    dominant_physical = max(
+        physical_components
+    )
+
+    secondary_physical = (
+        sum(
+            physical_components
+        )
+        - dominant_physical
+    )
+
+    physical_component = (
+        dominant_physical
         + (
-            0.25
-            * (
-                volume_work
-                ** power
-            )
-        )
-
-        + (
-            0.15
-            * (
-                handling_work
-                ** power
-            )
-        )
-
-        + (
-            0.10
-            * (
-                load_work
-                ** power
-            )
-        )
-    ) ** (
-        1.0 / power
-    )
-
-
-    # ========================================================
-    # SMOOTH TRANSPORT-WORK UNITS
-    #
-    # Near-zero cargo still requires one route.
-    #
-    # Large cargo increasingly represents multiple
-    # equivalent transport movements.
-    #
-    # This is continuous: there are no sudden brackets.
-    # ========================================================
-
-    transport_work_units = (
-        (
-            1.0
-            + (
-                physical_work
-                ** 4.0
-            )
-        )
-        ** 0.25
-    )
-
-
-    extra_transport_work = max(
-        transport_work_units
-        - 1.0,
-        0.0,
-    )
-
-
-    # ========================================================
-    # ROUTE × CARGO INTERACTION
-    #
-    # A 5-tonne movement over 15 km must cost materially
-    # more than a 100 kg movement over the same 15 km.
-    #
-    # Exponent below 1 preserves some bulk efficiency,
-    # so price does not scale perfectly linearly.
-    # ========================================================
-
-    route_work_multiplier = (
-        1.0
-
-        + (
-            0.72
-            * (
-                extra_transport_work
-                ** 0.88
-            )
+            0.35
+            * secondary_physical
         )
     )
 
-
-    route_work_cost = (
-        single_movement_route
-        * route_work_multiplier
-    )
-
-
-    # ========================================================
-    # LOADING / PHYSICAL COMPLEXITY
-    #
-    # Still logarithmic because this part represents
-    # handling complexity, NOT total transport capacity.
-    #
-    # Capacity itself is already handled above.
-    # ========================================================
-
-    loading_component = (
-        4.50
+    # This is the continuous equivalent of moving from small cargo
+    # equipment toward aboboyaa/minibus/Kia-truck scale. log1p keeps
+    # the curve smooth instead of creating a sudden price cliff.
+    capacity_transition_component = (
+        10.00
         * math.log1p(
-            physical_work
+            capacity_pressure
         )
     )
 
-
-    # Fragility should matter but never turn into the
-    # dominant freight cost by itself.
+    # Handling and fragility remain secondary. They matter, but they
+    # should never overwhelm actual weight/volume and road work.
+    handling_component = (
+        0.80
+        * math.log1p(
+            handling
+        )
+    )
 
     fragility_component = (
-        1.80
+        1.20
         * math.sqrt(
             fragility
         )
     )
 
-
     market_cost = (
-        route_work_cost
-        + loading_component
+        route_component
+        + physical_component
+        + capacity_transition_component
+        + handling_component
         + fragility_component
     )
-
 
     return max(
         market_cost,
@@ -1478,6 +1432,12 @@ def calculate_service_fee(
         float(goods_total),
         0.0,
     )
+
+    # Launch model: when the customer already purchased the goods,
+    # StoreDash is providing transportation only. Do not charge a
+    # sourcing/procurement service fee on a GH₵0 goods basket.
+    if goods <= 0:
+        return 0.0
 
     suppliers = max(
         int(supplier_count),
