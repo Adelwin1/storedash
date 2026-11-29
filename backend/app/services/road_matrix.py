@@ -6,6 +6,7 @@ from dataclasses import (
 )
 
 import json
+import math
 import ssl
 import urllib.request
 
@@ -17,6 +18,15 @@ OSRM_BASE = (
 )
 
 MAX_MATRIX_POINTS = 60
+
+# Public OSRM is distance-aware but not traffic-aware. In dense Kumasi
+# operations it can materially understate elapsed driving time.
+#
+# Until StoreDash has enough observed route history or a live-traffic
+# provider, use a conservative urban calibration shared by BOTH
+# customer quoting and dispatch planning.
+URBAN_REFERENCE_SPEED_KPH = 24.0
+OSRM_TIME_SAFETY_MULTIPLIER = 1.08
 
 
 @dataclass(
@@ -96,6 +106,59 @@ def _matrix_value(
         return float("inf")
 
     return float(value)
+
+
+def _calibrated_duration_seconds(
+    *,
+    distance_meters: float,
+    osrm_duration_seconds: float,
+) -> float:
+    """
+    Bootstrap urban travel-time calibration for Kumasi launch routes.
+
+    Public OSRM does not include live congestion. We therefore keep the
+    OSRM route geometry but do not allow its travel time to imply an
+    unrealistically high urban average speed.
+
+    The calibration is deliberately centralized here so quote pricing
+    and dispatch use the same road-time facts.
+    """
+
+    if (
+        not math.isfinite(
+            distance_meters
+        )
+        or
+        not math.isfinite(
+            osrm_duration_seconds
+        )
+    ):
+        return float("inf")
+
+    if distance_meters <= 0:
+        return 0.0
+
+    speed_floor_seconds = (
+        distance_meters
+        / (
+            URBAN_REFERENCE_SPEED_KPH
+            * 1000.0
+            / 3600.0
+        )
+    )
+
+    osrm_buffered_seconds = (
+        max(
+            osrm_duration_seconds,
+            0.0,
+        )
+        * OSRM_TIME_SAFETY_MULTIPLIER
+    )
+
+    return max(
+        speed_floor_seconds,
+        osrm_buffered_seconds,
+    )
 
 
 def get_road_matrix(
@@ -206,7 +269,7 @@ def get_road_matrix(
         in raw_distances
     )
 
-    durations = tuple(
+    raw_duration_values = tuple(
         tuple(
             _matrix_value(
                 value
@@ -216,6 +279,38 @@ def get_road_matrix(
         )
         for row
         in raw_durations
+    )
+
+    durations = tuple(
+        tuple(
+            _calibrated_duration_seconds(
+                distance_meters=
+                    distances[
+                        row_index
+                    ][
+                        column_index
+                    ],
+
+                osrm_duration_seconds=
+                    raw_duration_values[
+                        row_index
+                    ][
+                        column_index
+                    ],
+            )
+            for column_index
+            in range(
+                len(
+                    points
+                )
+            )
+        )
+        for row_index
+        in range(
+            len(
+                points
+            )
+        )
     )
 
     return RoadMatrix(
@@ -229,7 +324,7 @@ def get_road_matrix(
             durations,
 
         provider=
-            "osrm",
+            "osrm-kumasi-bootstrap-v1",
 
         traffic_aware=
             False,
